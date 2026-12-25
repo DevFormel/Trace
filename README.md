@@ -73,6 +73,11 @@ the names of your units and methods to anyone who has it.
 - The map file is loaded when the first stack trace is created, in the thread
   that asks for it. That first stack trace takes longer.
 - A second instance of the program cannot write to the same log file.
+- If a Seq or Sentry server is addressed as `localhost` or by its IP address and asks
+  for NTLM or Negotiate authentication, Windows logs on with the account of the user,
+  even if `UseDefaultCredentials` of the sink is False. The server then receives the
+  user, domain and computer name and a response that can be attacked offline. Address
+  the server by name to avoid this.
 
 ## Documentation
 

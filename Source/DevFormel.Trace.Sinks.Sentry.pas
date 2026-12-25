@@ -52,6 +52,7 @@ type
     FLock: TCriticalSection;
     FPauseAfterErrorSeconds: Integer;
     FFollowRedirects: Boolean;
+    FUseDefaultCredentials: Boolean;
     FPausedUntil: UInt64;
     FDroppedCount: UInt64;
 
@@ -142,6 +143,15 @@ type
     /// stays a POST, except after status 303. If a redirect ends at a page that answers with
     /// 200, such as a login page, the event counts as sent although it is lost.</remarks>
     property FollowRedirects: Boolean read FFollowRedirects write FFollowRedirects default False;
+    /// <summary>Logs on with the Windows account of the user if the server or a proxy asks for
+    /// it. Off by default.</summary>
+    /// <remarks>Turn it on if events have to pass a proxy that requires this logon. If True,
+    /// every server that asks for NTLM or Negotiate authentication receives the user, domain
+    /// and computer name and a response that can be attacked offline, also when
+    /// TDFTraceHub.EnablePIIScrubbing is True. Use it only with https and a server you control.
+    /// If False, Windows still logs on when a server addressed as localhost or by its IP
+    /// address asks for it; use the server name to avoid that.</remarks>
+    property UseDefaultCredentials: Boolean read FUseDefaultCredentials write FUseDefaultCredentials default False;
   end;
 
 implementation
@@ -164,6 +174,7 @@ begin
   FLock := TCriticalSection.Create;
   FPauseAfterErrorSeconds := 30;
   FFollowRedirects := False;
+  FUseDefaultCredentials := False;
   FPausedUntil := 0;
   FDroppedCount := 0;
 end;
@@ -627,6 +638,10 @@ begin
     try
       HTTP.ConnectionTimeout := 3000;
       HTTP.ResponseTimeout := 5000;
+      // The client itself would log on to any server that asks for it. That gives user,
+      // domain and computer name to whoever runs the server, so the application has to ask
+      // for it. Windows ignores False for localhost and IP addresses.
+      HTTP.UseDefaultCredentials := FUseDefaultCredentials;
       // Following a redirect sends the event and the key to an address other than the
       // configured one, possibly without TLS, so the application has to ask for it
       HTTP.HandleRedirects := FFollowRedirects;

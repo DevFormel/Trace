@@ -63,6 +63,10 @@ type
     // Following a redirect sends the event and the key to another address
     [Test]
     procedure FollowRedirects_IsOffByDefault;
+
+    // Logging on gives user, domain and computer name to the server
+    [Test]
+    procedure UseDefaultCredentials_IsOffByDefault;
   end;
 
   [TestFixture]
@@ -292,6 +296,26 @@ begin
   Sentry := TDFSentrySink.Create(nil);
   try
     Assert.IsFalse(Sentry.FollowRedirects, 'Sentry');
+  finally
+    Sentry.Free;
+  end;
+end;
+
+procedure THttpSinkTests.UseDefaultCredentials_IsOffByDefault;
+var
+  Seq: TDFSeqSink;
+  Sentry: TDFSentrySink;
+begin
+  Seq := TDFSeqSink.Create(nil);
+  try
+    Assert.IsFalse(Seq.UseDefaultCredentials, 'Seq');
+  finally
+    Seq.Free;
+  end;
+
+  Sentry := TDFSentrySink.Create(nil);
+  try
+    Assert.IsFalse(Sentry.UseDefaultCredentials, 'Sentry');
   finally
     Sentry.Free;
   end;
