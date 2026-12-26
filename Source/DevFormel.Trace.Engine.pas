@@ -233,7 +233,8 @@ type
     /// <summary>Maximum number of events waiting to be dispatched; see TDFBoundedEventQueue.Capacity.</summary>
     property MaxQueueSize: Integer read GetMaxQueueSize write SetMaxQueueSize;
 
-    /// <summary>Gets the number of events discarded because the queue was full or the shutdown timeout expired.</summary>
+    /// <summary>Gets the number of events discarded because the queue was full, the shutdown timeout
+    /// expired or processing failed.</summary>
     property DroppedCount: UInt64 read GetDroppedCount;
 
     /// <summary>
@@ -467,18 +468,24 @@ begin
   while FEngine.FQueue.Pop(Item) do
   begin
     try
-      if FEngine.ShutdownDeadlinePassed then
-        FEngine.FQueue.AddDropped
-      else
-      begin
-        // Before scrubbing and for every event: the limit bounds the time the patterns
-        // need, the memory of waiting events and the size of what the sinks send.
-        TDFTraceEngine.LimitEventTexts(Item.Event);
-        // Scrubbing runs here and not in the calling thread: the sanitizer then runs on
-        // one thread only, and callers do not wait for the regular expressions.
-        if Item.Scrub then
-          TDFPIISanitizer.ScrubEvent(Item.Event);
-        FEngine.DispatchToSinks(Item.Event, Item.LocalOnly);
+      try
+        if FEngine.ShutdownDeadlinePassed then
+          FEngine.FQueue.AddDropped
+        else
+        begin
+          // Before scrubbing and for every event: the limit bounds the time the patterns
+          // need, the memory of waiting events and the size of what the sinks send.
+          TDFTraceEngine.LimitEventTexts(Item.Event);
+          // Scrubbing runs here and not in the calling thread: the sanitizer then runs on
+          // one thread only, and callers do not wait for the regular expressions.
+          if Item.Scrub then
+            TDFPIISanitizer.ScrubEvent(Item.Event);
+          FEngine.DispatchToSinks(Item.Event, Item.LocalOnly);
+        end;
+      except
+        // An exception that leaves Execute ends the thread, and nothing would be logged from
+        // then on. Without memory, for example, only this event is lost.
+        FEngine.FQueue.AddDropped;
       end;
     finally
       FEngine.FQueue.EndDispatch;
@@ -666,17 +673,15 @@ begin
     try
       for Sink in LocalSinks do
       begin
-        // A sink without the marker counts as remote, so a forgotten marker withholds data
-        // instead of sending it
-        if Assigned(Sink) and Sink.Enabled and (AEvent.Level >= Sink.MinLevel) and
-          (not ALocalOnly or Supports(Sink, IDFLocalSink)) then
-        begin
-          try
+        try
+          // A sink without the marker counts as remote, so a forgotten marker withholds data
+          // instead of sending it
+          if Assigned(Sink) and Sink.Enabled and (AEvent.Level >= Sink.MinLevel) and
+            (not ALocalOnly or Supports(Sink, IDFLocalSink)) then
             Sink.Emit(AEvent);
-          except
-            // A faulty sink must neither end the worker thread nor keep the event from the
-            // other sinks
-          end;
+        except
+          // A faulty sink must not keep the event from the other sinks. Enabled and MinLevel
+          // are methods of the sink as well and can fail like Emit.
         end;
       end;
     finally

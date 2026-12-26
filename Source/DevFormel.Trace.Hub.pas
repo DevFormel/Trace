@@ -225,7 +225,8 @@ type
 
     /// <summary>Number of events waiting to be passed to the sinks.</summary>
     property QueueCount: Integer read GetQueueCount;
-    /// <summary>Number of events discarded since start because the queue was full.</summary>
+    /// <summary>Number of events discarded since start because the queue was full or an event
+    /// could not be processed, for example without memory.</summary>
     property DroppedCount: UInt64 read GetDroppedCount;
   published
     /// <summary>Name of the application, sent with every event.</summary>

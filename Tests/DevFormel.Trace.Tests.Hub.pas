@@ -101,6 +101,10 @@ type
 
     [Test]
     procedure Flush_WhileSinkIsEmitting_ReturnsFalseUntilEmitReturns;
+
+    // An exception outside of Emit once ended the worker thread, and with it all logging
+    [Test]
+    procedure SinkRaisesInMinLevel_OtherSinksStillReceiveEvents;
   end;
 
   // Keeps events in memory. Emit runs in the worker thread; tests read after Flush.
@@ -147,6 +151,12 @@ type
     procedure Emit(const AEvent: TDFTraceEvent);
     function WaitUntilEntered(ATimeoutMS: Cardinal): Boolean;
     procedure Release;
+  end;
+
+  // Fails before Emit is called. IDFTraceSink is listed again for the same reason as above.
+  TFaultySink = class(TCollectingSink, IDFTraceSink)
+  public
+    function GetMinLevel: TDFLogLevel;
   end;
 
 // A function of its own, so that each thread captures its own thread number and not the
@@ -229,6 +239,13 @@ end;
 procedure TBlockingSink.Release;
 begin
   FReleased.SetEvent;
+end;
+
+{ TFaultySink }
+
+function TFaultySink.GetMinLevel: TDFLogLevel;
+begin
+  raise EInvalidOperation.Create('Raised by the test');
 end;
 
 { THubTests }
@@ -652,6 +669,24 @@ begin
   finally
     Blocking.Release;
     FHub.UnregisterSink(BlockingSink);
+  end;
+end;
+
+procedure THubTests.SinkRaisesInMinLevel_OtherSinksStillReceiveEvents;
+var
+  FaultySink: IDFTraceSink;
+begin
+  // The faulty sink comes first, so that it fails before the turn of the other one
+  FHub.UnregisterSink(FSink);
+  FaultySink := TFaultySink.Create;
+  FHub.RegisterSink(FaultySink);
+  FHub.RegisterSink(FSink);
+  try
+    FHub.TrackEvent('First');
+    FHub.TrackEvent('Second');
+    Assert.AreEqual(2, Integer(Length(ReceivedEvents)));
+  finally
+    FHub.UnregisterSink(FaultySink);
   end;
 end;
 

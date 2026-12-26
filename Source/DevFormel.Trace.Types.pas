@@ -221,7 +221,7 @@ type
   /// it does, no other sink receives events and the queue fills up.
   /// Emit must not wait for the main thread (TThread.Synchronize): freeing a sink waits for
   /// Emit to return, so if the main thread frees it, both wait for each other.
-  /// Exceptions raised in Emit are discarded; count failures in the sink if they matter.
+  /// Exceptions raised in the sink are discarded; count failures in the sink if they matter.
   /// The event has already passed the sanitizer when EnablePIIScrubbing is True.
   /// Call TDFTraceHub.UnregisterSink before the sink is freed.
   /// </remarks>
