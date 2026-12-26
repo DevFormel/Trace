@@ -36,8 +36,12 @@ type
   /// Detection is based on patterns, so there is no guarantee that all personal data and
   /// secrets are removed. Not detected: names of people other than the current Windows user,
   /// postal addresses, phone numbers, customer or account numbers, IPv6 addresses and file
-  /// names. Add rules for data of your own application with AddSecretKey and AddScrubRule,
-  /// and check what your application passes to the hub.
+  /// names. Secrets are only recognized next to a key such as password=, not in XML elements.
+  /// Without quotes, a secret ends at a space or where the next field begins, such as
+  /// ;User ID= or ,host: in a list. If a password contains such a text itself, for example
+  /// abc;d=1, the rest of it is not replaced.
+  /// Add rules for data of your own application with AddSecretKey and AddScrubRule, and check
+  /// what your application passes to the hub.
   /// Version numbers with four parts, such as 2.1.0.12, look like IPv4 addresses and are
   /// replaced as well.
   /// </remarks>
@@ -46,6 +50,7 @@ type
     class var FSecretKeys: TArray<string>;
     class var FCustomRules: TArray<TDFScrubRule>;
     class var FSecretValueRegex: TRegEx;
+    class var FUrlPasswordRegex: TRegEx;
     class var FBearerRegex: TRegEx;
     class var FEmailRegex: TRegEx;
     class var FIPv4Regex: TRegEx;
@@ -68,9 +73,9 @@ type
     /// <param name="AInput">Text that may contain personal data.</param>
     /// <returns>
     /// The text with e-mail addresses, IPv4 addresses, user names in user directory paths,
-    /// values after secret keys (such as password=, token=, api_key=, Bearer) and the current
-    /// user and computer name replaced. If the text cannot be checked, the result is
-    /// [REDACTED].
+    /// values after secret keys (such as password=, DbPassword=, token=, api_key=, Bearer),
+    /// passwords in URLs (https://user:password@host) and the current user and computer name
+    /// replaced. If the text cannot be checked, the result is [REDACTED].
     /// </returns>
     class function ScrubText(const AInput: string): string; static;
 
@@ -106,9 +111,10 @@ type
     /// <param name="AReplacement">Replacement text; may refer to groups with $1, $2 and so on.</param>
     /// <remarks>
     /// For data that can be recognized by its content, for example
-    /// <c>AddScrubRule('\bDE\d{20}\b', '[IBAN_REDACTED]')</c>. Own rules run after the secret
-    /// keys and before the built-in patterns, so they see the original text. The setting applies
-    /// to all hubs; call it once at program start. An invalid pattern raises an exception here.
+    /// <c>AddScrubRule('\bDE\d{20}\b', '[IBAN_REDACTED]')</c>. Own rules run when
+    /// secrets have already been replaced, but before the patterns for e-mail addresses, IPv4
+    /// addresses, paths and names. The setting applies to all hubs; call it once at program
+    /// start. An invalid pattern raises an exception here.
     /// The pattern runs on every text of every event, on up to 8,000 characters each. A
     /// pattern with nested repetitions, such as (\w+\s?)+, can take seconds on a long text
     /// and delays all events during that time; test own patterns with long texts.
@@ -137,6 +143,9 @@ begin
   FSecretKeys := nil;
   FCustomRules := nil;
   BuildSecretValueRegex;
+  // https://user:password@host. The user name stays: on its own it is often needed to
+  // find the fault, and the name of the current Windows user is removed further below.
+  FUrlPasswordRegex := TRegEx.Create('(://[^\s/:@]*:)[^\s/?#]+(?=@)', [roCompiled]);
   FBearerRegex := TRegEx.Create('\b(Bearer\s+)[A-Za-z0-9\-._~+/]+=*', [roCompiled, roIgnoreCase]);
   // \p{L} for addresses with umlauts, %40 for addresses in URLs.
   // An address may only start where the character before it cannot belong to it, or where
@@ -165,18 +174,33 @@ begin
 end;
 
 class procedure TDFPIISanitizer.BuildSecretValueRegex;
+const
+  // ; , and & can be part of a password. They end it only in front of whitespace, a quote,
+  // the end of the text or the next field, such as ;User ID= or ,host:
+  Separator = '[;,&](?!\s|$|["'']|[\p{L}\p{N}_.-]{1,40}:|[\p{L}\p{N}_. -]{1,40}=)';
+  OtherChar = '[^\s;,&"'']';
 var
-  Pattern, Key: string;
+  Keys, Key: string;
 begin
-  Pattern := '';
+  Keys := '';
+  // Also at the end of a longer name, such as DbPassword or db_password
   for Key in BuiltInSecretKeys do
-    Pattern := Pattern + '|' + TRegEx.Escape(Key);
+    Keys := Keys + '|' + TRegEx.Escape(Key);
+  // Own keys only from the start of a word: "pin" must not hit "Spin"
   for Key in FSecretKeys do
-    Pattern := Pattern + '|' + TRegEx.Escape(Key);
-  Delete(Pattern, 1, 1);
+    Keys := Keys + '|\b' + TRegEx.Escape(Key);
+  Delete(Keys, 1, 1);
 
-  // key=value, key: value and "key":"value". The value ends at whitespace, a quote, ; , or &
-  FSecretValueRegex := TRegEx.Create('\b(' + Pattern + ')("?\s*[=:]\s*"?)[^\s;&"'',]+',
+  // key=value, key: value, key := 'value', "key":"value" and 'key' => 'value'.
+  // A value in quotes ends at the closing quote, or at the end of the line if there is none.
+  // Any other value ends at whitespace, a quote or the next field. After Bearer or Basic,
+  // the secret is the word that follows. The limit of 20 keeps long texts with many
+  // separators cheap.
+  FSecretValueRegex := TRegEx.Create('(' + Keys + ')' +
+    '(\\?["'']?\s*(?::?=>?|:)\s*)(\\?["'']?)' +
+    '(?:(?<=")[^"\r\n]*|(?<='')[^''\r\n]*|' +
+    '(?<!["''])(?:(?:Bearer|Basic)[ \t]+)?' +
+    '(?:' + Separator + ')?' + OtherChar + '+(?:' + Separator + OtherChar + '*){0,20})',
     [roCompiled, roIgnoreCase]);
 end;
 
@@ -232,7 +256,7 @@ var
 begin
   // Suffixes also cover keys such as DbPassword, ClientSecret or AuthToken
   Key := AKey.Trim.ToLower;
-  Result := (Key = 'pwd') or Key.EndsWith('password') or Key.EndsWith('passwd') or
+  Result := Key.EndsWith('pwd') or Key.EndsWith('password') or Key.EndsWith('passwd') or
     Key.EndsWith('passwort') or Key.EndsWith('kennwort') or
     Key.EndsWith('secret') or Key.EndsWith('token') or Key.EndsWith('apikey') or
     Key.EndsWith('api_key') or Key.EndsWith('api-key');
@@ -263,7 +287,9 @@ begin
   try
     try
       // Secrets first, so that a value such as password=a@b.de is redacted as a secret
-      Result := FSecretValueRegex.Replace(Result, '$1$2' + Redacted);
+      Result := FSecretValueRegex.Replace(Result, '$1$2$3' + Redacted);
+      // Before the e-mail rule, which would take password@host.com for an address
+      Result := FUrlPasswordRegex.Replace(Result, '$1' + Redacted);
       Result := FBearerRegex.Replace(Result, '$1' + Redacted);
       for Rule in FCustomRules do
         Result := Rule.Regex.Replace(Result, Rule.Replacement);

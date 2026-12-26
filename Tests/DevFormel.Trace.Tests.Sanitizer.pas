@@ -29,7 +29,7 @@ type
     [TestCase('UnixUserPath', 'Cannot open /home/mmueller/app.log|Cannot open /home/[USER_REDACTED]/app.log', '|')]
     [TestCase('JoinedEmails', 'From a@b.de-c@d.org|From [EMAIL_REDACTED][EMAIL_REDACTED]', '|')]
     [TestCase('NothingToRedact', 'Order 4711 shipped|Order 4711 shipped', '|')]
-    // Gaps found in the review: expected to fail until the sanitizer is extended
+    // Gaps found in reviews
     [TestCase('EmailWithUmlauts', 'Mail to jürgen.müller@bäckerei-müller.de|Mail to [EMAIL_REDACTED]', '|')]
     [TestCase('UrlEncodedEmail', 'GET /api?email=max%40example.com|GET /api?email=[EMAIL_REDACTED]', '|')]
     [TestCase('PasswordInConnectionString', 'Server=SQL01;User ID=sa;Password=Sommer2026!|Server=SQL01;User ID=sa;Password=[REDACTED]', '|')]
@@ -37,10 +37,30 @@ type
     [TestCase('BearerToken', 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc|Authorization: Bearer [REDACTED]', '|')]
     [TestCase('GermanPasswort', 'Anmeldung: Benutzer=mm; Passwort=Sommer2026|Anmeldung: Benutzer=mm; Passwort=[REDACTED]', '|')]
     [TestCase('GermanKennwort', 'Kennwort: Sommer2026|Kennwort: [REDACTED]', '|')]
+    [TestCase('SingleQuotes', 'SET password=''Sommer 2026'' WHERE id=5|SET password=''[REDACTED]'' WHERE id=5', '|')]
+    [TestCase('DoubleQuotesWithSpaces', 'password="my secret pass" next|password="[REDACTED]" next', '|')]
+    [TestCase('Json', '{"userPassword": "Sommer2026", "id": 5}|{"userPassword": "[REDACTED]", "id": 5}', '|')]
+    [TestCase('DelphiAssignment', 'Password := ''Sommer2026'';|Password := ''[REDACTED]'';', '|')]
+    [TestCase('KeyWithPrefix', 'DbPassword=Sommer2026;db_password=Sommer2026|DbPassword=[REDACTED];db_password=[REDACTED]', '|')]
+    [TestCase('SeparatorsInPassword', 'password=Ab;c,d&e next|password=[REDACTED] next', '|')]
+    [TestCase('PasswordStartsWithSeparator', 'password=;Ab9 next|password=[REDACTED] next', '|')]
+    [TestCase('NextFieldAfterSemicolon', 'Password=Ab;c;User ID=sa;Server=x|Password=[REDACTED];User ID=sa;Server=x', '|')]
+    [TestCase('NextFieldAfterComma', 'user=sa,password=Ab,host=db1|user=sa,password=[REDACTED],host=db1', '|')]
+    [TestCase('NextFieldWithColon', '{password:Ab,id:5}|{password:[REDACTED],id:5}', '|')]
+    [TestCase('BearerAfterKey', 'access_token: Bearer eyJabc.def.ghi|access_token: [REDACTED]', '|')]
+    [TestCase('BearerInJson', '{"token":"Bearer eyJabc.def.ghi"}|{"token":"[REDACTED]"}', '|')]
+    [TestCase('EmptyPassword', 'password=;user=sa|password=;user=sa', '|')]
+    [TestCase('PasswordInUrl', 'postgres://app:Sommer2026@dbserver:5432/shop|postgres://app:[REDACTED]@dbserver:5432/shop', '|')]
+    [TestCase('PasswordInUrlWithDomain', 'https://app:Sommer2026@example.com/x|https://app:[REDACTED]@example.com/x', '|')]
+    [TestCase('PortInUrl', 'GET http://server:8080/a?mail=x|GET http://server:8080/a?mail=x', '|')]
     procedure ScrubText_RedactsPersonalData(const AInput, AExpected: string);
 
     [Test]
     procedure ScrubText_EmptyInput_ReturnsEmpty;
+
+    // A missing closing quote must not cost the rest of a long message
+    [Test]
+    procedure ScrubText_QuoteNotClosed_KeepsNextLine;
 
     // Gap: the current user name appears in paths the path patterns do not know
     [Test]
@@ -100,6 +120,12 @@ begin
   Assert.AreEqual('', TDFPIISanitizer.ScrubText(''));
 end;
 
+procedure TSanitizerTests.ScrubText_QuoteNotClosed_KeepsNextLine;
+begin
+  Assert.AreEqual('password=''[REDACTED]' + sLineBreak + 'Table Customers',
+    TDFPIISanitizer.ScrubText('password=''Sommer2026' + sLineBreak + 'Table Customers'));
+end;
+
 procedure TSanitizerTests.ScrubText_CurrentUserNameInUncPath_IsRedacted;
 var
   UserName: string;
@@ -118,13 +144,15 @@ begin
   Event := TDFTraceEvent.Create(TDFLogLevel.Info, 'test');
   Event.Extra := [
     TDFKeyValuePair.Create('Password', 'Sommer2026!'),
-    TDFKeyValuePair.Create('Table', 'Customers')];
+    TDFKeyValuePair.Create('Table', 'Customers'),
+    TDFKeyValuePair.Create('DbPwd', 'Sommer2026!')];
   Event.Tags := [TDFKeyValuePair.Create('api_key', 'abc123')];
 
   TDFPIISanitizer.ScrubEvent(Event);
 
   Assert.AreEqual('[REDACTED]', Event.Extra[0].Value);
   Assert.AreEqual('Customers', Event.Extra[1].Value, 'Ordinary values must stay');
+  Assert.AreEqual('[REDACTED]', Event.Extra[2].Value, 'Key ending with pwd');
   Assert.AreEqual('[REDACTED]', Event.Tags[0].Value);
 end;
 
@@ -197,8 +225,10 @@ procedure TSanitizerTests.ScrubText_LongRepetitiveText_IsRedactedInTime;
 const
   Sizes: array[0..3] of Integer = (10000, 30000, 100000, 200000);
   // Repeated up to the size: one long word, digits, dots, encoded and plain @ signs,
-  // addresses without a gap, the start of an IP address, of a user path and a secret key
-  Parts: array[0..8] of string = ('a', '1', 'a.', '%40', 'a@', 'a@b.cd-', '1.', 'c:\Users', 'token ');
+  // addresses without a gap, the start of an IP address, of a user path and a secret key,
+  // a secret key without a value and the start of a URL with a password
+  Parts: array[0..10] of string = ('a', '1', 'a.', '%40', 'a@', 'a@b.cd-', '1.', 'c:\Users', 'token ',
+    'pwd=;', '://a:');
   Address = ' someone@example.com';
   LimitMS = 1000;
 var
@@ -248,6 +278,10 @@ begin
   TDFPIISanitizer.AddSecretKey('pin');
 
   Assert.AreEqual('Login with pin=[REDACTED] failed', TDFPIISanitizer.ScrubText('Login with pin=4711 failed'));
+  Assert.AreEqual('Spin=3', TDFPIISanitizer.ScrubText('Spin=3'), 'Own keys must not match inside a word');
+
+  TDFPIISanitizer.AddSecretKey('X-Auth');
+  Assert.AreEqual('X-Auth: [REDACTED]', TDFPIISanitizer.ScrubText('X-Auth: Bearer abc.def'), 'Token after Bearer');
 
   Event := TDFTraceEvent.Create(TDFLogLevel.Info, 'test');
   Event.Extra := [TDFKeyValuePair.Create('PIN', '4711')];
